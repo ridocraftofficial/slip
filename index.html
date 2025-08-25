@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Delivery Slip Printing</title>
+  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+  <style>
+    body{ font-family:"Segoe UI",Arial,sans-serif; margin:0; background:#f5f7f8; }
+    .centerBox{ display:flex; justify-content:center; align-items:center; min-height:100vh; padding:24px; }
+    .cardBox{ background:#fff; padding:24px; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,.1); width:320px; text-align:center; }
+    h2{ color:#00796b; margin:0 0 16px; }
+    select,button{ width:100%; padding:10px; margin:6px 0; border-radius:6px; border:1px solid #ccc; font-size:14px; }
+    button{ background:#00796b; color:#fff; border:none; cursor:pointer; font-weight:600; }
+    button:hover{ background:#00695c; }
+    .msg{ padding:10px; border-radius:8px; margin-top:8px; display:none; }
+    .msg.ok{ background:#eefaf0; border:1px solid #b5e2c0; color:#146c2e; }
+    .msg.err{ background:#ffe8e8; border:1px solid #f1b0b0; color:#a10000; }
+    .hint{ font-size:12px; color:#666; margin-top:4px; }
+
+    /* Labels grid */
+    .grid{ display:grid; grid-template-columns:repeat(3,1fr); gap:12px; padding:12px; }
+
+    /* Memo card */
+    .labelCard{ border:2px solid #000; border-radius:10px; padding:8px; background:#fff; font-size:12px; page-break-inside:avoid; }
+    .brand{ text-align:center; font-weight:700; font-size:16px; margin:0; }
+    .support{ text-align:center; font-size:11px; margin:4px 0; color:#333; }
+    .rowWrap{ display:flex; gap:2%; }
+    .field{ flex:1; border:1px solid #000; border-radius:6px; margin:4px 0; }
+    .sectionTitle{ background:#000; color:#fff; text-align:center; font-size:12px; font-weight:700; padding:2px; border-radius:6px 6px 0 0; }
+    .value{ padding:6px; text-align:center; font-size:12px; }
+    .addressBox{ border:1px solid #000; border-radius:6px; margin:6px 0; }
+    .addressBox .value{ min-height:36px; line-height:1.3; }
+    .barcode{ text-align:center; margin:6px 0; }
+    .invoice{ text-align:center; font-size:12px; font-weight:700; margin:4px 0; }
+    .cod{ border:1px dashed red; color:red; text-align:center; font-size:12px; padding:4px; border-radius:6px; font-weight:700; background:#fff5f5; margin-top:4px; }
+
+    @media print{
+      .centerBox{ display:none; }
+      body{ background:#fff; }
+      .grid{ gap:6px; padding:0; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Step 1: single config (pre-selected) -->
+  <div class="centerBox" id="configBox">
+    <div class="cardBox">
+      <h2>Delivery Slip Printing</h2>
+      <label>Select Config:</label>
+      <select id="configSelect">
+        <option value="customerData" selected>Customer Data</option>
+      </select>
+      <button id="genBtn" onclick="generate()">Generate 3×4 Slips</button>
+      <div id="cfgMsg" class="msg"></div>
+      <div class="hint">Tip: ফাইলটা localhost/hosting থেকে চালাও (file:// হলে fetch ব্লক হতে পারে)।</div>
+    </div>
+  </div>
+
+  <!-- Step 2: labels (no toolbar) -->
+  <div id="labelBox" style="display:none;">
+    <div class="grid" id="grid"></div>
+  </div>
+
+  <script>
+    // Config (তোমার CSV লিংক)
+    const configs = {
+      customerData: {
+        customerCsv:
+          "https://docs.google.com/spreadsheets/d/e/2PACX-1vQtcDMaS4eBI7dF5-lnmkK72M7QjvFveSSfGBbkL5niP6Aoj8iF2QrLKweJr1Y3IkIUzVvBoLiZhKSQ/pub?gid=0&single=true&output=tsv",
+        printCsv:
+          "https://docs.google.com/spreadsheets/d/e/2PACX-1vQtcDMaS4eBI7dF5-lnmkK72M7QjvFveSSfGBbkL5niP6Aoj8iF2QrLKweJr1Y3IkIUzVvBoLiZhKSQ/pub?gid=300081055&single=true&output=tsv",
+      },
+    };
+
+    // Query param for auto print
+    const auto = new URLSearchParams(location.search).get("auto")==="1";
+
+    // CSV parser (quoted commas/newlines)
+    function parseCSV(text){
+      const rows=[]; let cur=[], field="", inQ=false;
+      text = text.replace(/^\uFEFF/, "");
+      for(let i=0;i<text.length;i++){
+        const ch=text[i], next=text[i+1];
+        if(ch==='\"'){
+          if(inQ && next==='\"'){ field+='\"'; i++; }
+          else inQ=!inQ;
+        } else if(ch===',' && !inQ){ cur.push(field); field=""; }
+        else if((ch==='\n' || ch==='\r') && !inQ){
+          if(ch==='\r' && next==='\n') i++;
+          cur.push(field); rows.push(cur); cur=[]; field="";
+        } else field+=ch;
+      }
+      if(field.length || cur.length){ cur.push(field); rows.push(cur); }
+      return rows;
+    }
+    async function fetchCSV(url){
+      const r = await fetch(url, {cache:"no-store"});
+      if(!r.ok) throw new Error(`HTTP ${r.status}`);
+      return parseCSV(await r.text());
+    }
+    function msg(el, text, ok=false){
+      el.textContent = text;
+      el.className = "msg " + (ok ? "ok" : "err");
+      el.style.display = "block";
+    }
+    function escapeHtml(s){
+      return String(s||"").replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    async function generate(){
+      const btn = document.getElementById("genBtn");
+      const out = document.getElementById("cfgMsg");
+      const cfg = configs["customerData"];
+      try{
+        btn.disabled=true; btn.textContent="Loading…";
+        msg(out, "Fetching CSV…", true);
+
+        const ps = await fetchCSV(cfg.printCsv);
+        const setup = {};
+        ps.forEach(r => { if(r[0]) setup[(r[0]||"").trim()] = (r[1]||"").trim(); });
+
+        const arr = await fetchCSV(cfg.customerCsv);
+        if(!arr.length) throw new Error("Customer CSV empty");
+        const headers = arr[0].map(h => (h||"").trim());
+        const rows = arr.slice(1);
+
+        render(setup, headers, rows);
+
+        document.getElementById("configBox").style.display="none";
+        document.getElementById("labelBox").style.display="block";
+
+        if(auto) setTimeout(()=>window.print(), 400);
+      }catch(e){
+        msg(out, "Failed: " + e.message, false);
+        console.error(e);
+      }finally{
+        btn.disabled=false; btn.textContent="Generate 3×4 Slips";
+      }
+    }
+
+    function render(setup, headers, rows){
+      const grid=document.getElementById("grid");
+      grid.innerHTML="";
+
+      rows.forEach((r,i)=>{
+        if(!r || r.every(x => String(x||"").trim()==="")) return;
+        const row={}; headers.forEach((h,idx)=> row[h]=r[idx]);
+
+        const name=row["Customer Name"]||"";
+        const phone=row["Phone"]||"";
+        const address=row["Address"]||"";
+        const invoice=row["Invoice"]||"";
+        const cod=row["COD"]||"";
+
+        const card=document.createElement("div");
+        card.className="labelCard";
+        card.innerHTML=`
+          <h3 class="brand">${escapeHtml(setup.BusinessName||"")}</h3>
+          <div class="support">Support: ${escapeHtml(setup.Phone||"")} | ${escapeHtml(setup.Address||"")}</div>
+
+          <div class="rowWrap">
+            <div class="field">
+              <div class="sectionTitle">Name</div>
+              <div class="value">${escapeHtml(name)}</div>
+            </div>
+            <div class="field">
+              <div class="sectionTitle">Phone</div>
+              <div class="value">${escapeHtml(phone)}</div>
+            </div>
+          </div>
+
+          <div class="addressBox">
+            <div class="sectionTitle">Address</div>
+            <div class="value">${escapeHtml(address)}</div>
+          </div>
+
+          <div class="barcode"><svg id="bc${i}"></svg></div>
+          <div class="invoice">Invoice: ${escapeHtml(invoice)}</div>
+          <div class="cod">Cash On Delivery: ${escapeHtml(cod)}</div>
+        `;
+        grid.appendChild(card);
+
+        if(invoice){
+          JsBarcode(`#bc${i}`, invoice, {format:"CODE128", width:1.2, height:38, displayValue:false});
+        }
+      });
+    }
+  </script>
+</body>
+</html>
